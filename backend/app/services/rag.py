@@ -27,15 +27,25 @@ class RagService:
         self.s, self.embedder, self.store, self.llm = settings, embedder, store, llm
 
     def answer(self, question: str) -> RagResult:
-        hits = self.store.search(self.embedder.encode([question])[0], self.s.top_k)
+        hits = self.store.search(
+            self.embedder.encode([question])[0],
+            self.s.top_k,
+            query_text=question,  # perbaikan agar hybrid BM25 + IndoBERT aktif
+        )
         for h in hits:
-            h["used"] = h["score"] > self.s.min_score  # disimpan semua agar admin bisa menilai threshold
+            h["used"] = h["score"] > self.s.min_score
 
         relevant = [h for h in hits if h["used"]]
         if not relevant:
-            return RagResult(REFUSAL, None, hits)  # LLM tidak dipanggil
+            return RagResult(REFUSAL, None, hits)
 
-        # nomor konteks diurut ulang 1..n agar sitasi [n] rapi
         ctx = [{**h, "rank": i} for i, h in enumerate(relevant, start=1)]
-        text = self.llm.answer(question, ctx).strip()
+        text = self.llm.answer(
+            question,
+            ctx,
+            defense_mode=self.s.defense_mode,
+            eval_sandbox=self.s.eval_sandbox_mode,
+        ).strip()
         return RagResult(text, None, hits)
+
+        

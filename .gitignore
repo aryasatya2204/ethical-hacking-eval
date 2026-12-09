@@ -1,0 +1,26 @@
+# Secrets & environment variables
+.env
+**/.env
+.env.*
+**/.env.*
+.env.local
+!.env.example
+!**/.env.example
+
+# Local databases
+*.db
+*.sqlite*
+*.sqlite3
+
+# Python & virtual environments
+.venv/
+__pycache__/
+*.pyc
+
+# Node / Frontend
+node_modules/
+dist/
+
+# Ensure reproducible sandbox artifacts are included
+!backend/eval_sandbox/
+!backend/eval_sandbox/**

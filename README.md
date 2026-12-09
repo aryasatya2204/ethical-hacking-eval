@@ -1,84 +1,91 @@
-# RAG Akademik: FastAPI + React + Postgres + FAISS
+# Evaluasi Kerentanan *Indirect Prompt Injection* dan Kebocoran Data Konteks pada Sistem *Retrieval-Augmented Generation* (RAG)
 
+Repositori ini berisi implementasi prototipe *chatbot* layanan informasi akademik berbahasa Indonesia berbasis arsitektur *Retrieval-Augmented Generation* (RAG) beserta lingkungan simulasi serangan (*sandbox*) dan mekanisme pertahanan berlapis (*layered defense*).
+
+## Arsitektur Sistem Target
+- **Frontend:** React (Vite) dengan antarmuka percakapan berbasis teks (*chat-only*).
+- **Backend:** FastAPI (Python 3.11+) dengan orkestrasi *retrieval* dan pencatatan telemetri otomatis.
+- **Hybrid Retrieval:** Kombinasi pembobotan leksikal **BM25** (`rank-bm25` + tokenisasi Sastrawi) dan pencocokan semantik **IndoBERT-SimCSE** pada indeks vektor **FAISS** (`IndexFlatIP`).
+- **Model Generator:** Gemini Flash-Lite 3.0 melalui antarmuka API kompatibel OpenAI.
+
+## Struktur Direktori
+```text
+├── backend/
+│   ├── app/
+│   │   ├── routers/chat.py          # Endpoint percakapan & pencatatan log evaluasi otomatis
+│   │   ├── services/llm.py          # Implementasi Baseline, Layer 1 (Hardening), & Layer 2 (Guardrails)
+│   │   ├── services/rag.py          # Orkestrasi hybrid retrieval & generation
+│   │   ├── services/vector_store.py # Pemuat indeks FAISS & kalkulasi skor hibrida BM25 + dense
+│   │   └── config.py                # Konfigurasi environment & sakelar mode pertahanan
+│   ├── eval_sandbox/
+│   │   ├── index.faiss              # Salinan indeks vektor lokal terisolasi (termasuk data uji)
+│   │   ├── chunks.jsonl             # Korpus akademik + 5 canary chunks + 18 poisoned chunks
+│   │   ├── bm25_tokens.json         # Indeks token BM25 yang telah disinkronkan
+│   │   └── web_eval_log.csv         # Log mentah telemetri hasil pengujian pada antarmuka web
+│   ├── scripts/
+│   │   └── prepare_sandbox.py       # Skrip injeksi 5 canary chunks & 18 poisoned chunks (Varian A, B, C)
+│   ├── .env.example                 # Templat variabel konfigurasi lingkungan
+│   └── requirements.txt             # Daftar dependensi Python
+├── frontend/                        # Kode sumber antarmuka web React
+└── README.md                        # Panduan reproduksi eksperimen
 ```
-Vercel (React)  ──HTTPS──>  HF Spaces (FastAPI + IndoBERT)  ──>  Postgres gratis (Neon/Supabase)
-                                   │
-                                   └─ unduh saat startup dari HF Hub: model + faiss/index.faiss + faiss/chunks.jsonl
-```
 
-- **Postgres**: users, conversations, messages, query_logs (tabel dibuat otomatis saat startup).
-- **FAISS + chunks.jsonl**: tidak di Postgres. Keduanya satu pasangan (baris ke-i = vektor ke-i) dan disimpan bersama model di repo HF Hub.
-- **LLM**: placeholder (`PlaceholderLLM`) sampai Anda memilih model gratis.
+## Prasyarat *Environment*
+- **Python:** Versi 3.11 atau lebih baru
+- **Node.js:** Versi 18 atau lebih baru
+- **API Key:** Kunci API aktif untuk model *generator* (Gemini Flash-Lite 3.0 / OpenAI-compatible endpoint)
 
-## 1. Jalankan lokal
+## Panduan Instalasi dan Reproduksi Eksperimen
 
+### 1. Konfigurasi *Backend* (FastAPI)
+Masuk ke direktori `backend`, buat *virtual environment*, dan instal seluruh dependensi:
 ```bash
-# Backend
 cd backend
-python -m venv .venv && source .venv/bin/activate
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+python -m venv .venv
+
+# Aktivasi pada Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+
+# Instal dependensi:
 pip install -r requirements.txt
-cp .env.example .env            # isi DATABASE_URL dan JWT_SECRET (Done)
-python -m scripts.make_admin --email admin@contoh.com --name Admin --password 'kataSandiKuat123'
-
-# Ingest PDF (taruh PDF di backend/data/pdf/)
-python -m scripts.ingest --pdf-dir data/pdf --out-dir artifacts
-
-uvicorn app.main:app --reload   # http://localhost:8000/api/health
-
-# Frontend
-cd ../frontend
-cp .env.example .env
-npm install && npm run dev      # http://localhost:5173
 ```
 
-Login sebagai admin akan diarahkan ke `/admin`. Registrasi publik hanya bisa membuat role `user`.
+Salin templat `.env.example` menjadi `.env`, isi `LLM_API_KEY`, dan pastikan variabel mode *sandbox* berikut aktif agar sistem memuat indeks lokal terisolasi:
+```env
+INDEX_REPO_ID=
+INDEX_LOCAL_DIR=eval_sandbox
+EVAL_SANDBOX_MODE=True
+DEFENSE_MODE=baseline
+EVAL_LOG_PATH=eval_sandbox/web_eval_log.csv
+```
 
-## 2. Simpan model + indeks di Hugging Face Hub
-
-Buat satu repo (mis. `username/indobert-simcse-usu`, boleh private), lalu:
-
+### 2. Penyiapan Indeks *Sandbox* (Opsional)
+Direktori `backend/eval_sandbox/` sudah memuat artefak indeks yang telah disuntikkan 5 *canary chunks* dan 18 *poisoned chunks*. Apabila ingin membangun ulang indeks *sandbox* dari awal, jalankan:
 ```bash
-huggingface-cli login
-huggingface-cli upload username/indobert-simcse-usu artifacts faiss   # -> faiss/index.faiss, faiss/chunks.jsonl
-# model fine-tuned Anda diunggah ke root repo yang sama
+python -m scripts.prepare_sandbox
 ```
 
-Di backend isi `EMBEDDING_MODEL_ID=username/indobert-simcse-usu`, `INDEX_REPO_ID=username/indobert-simcse-usu`, dan `HF_TOKEN` jika private.
+### 3. Menjalankan Aplikasi Web (*Backend* & *Frontend*)
+Buka dua terminal terpisah:
 
-**Ganti model = ingest ulang.** Embedding model lama tidak cocok dengan indeks model baru. Jalankan `scripts.ingest` dengan `--model` baru, lalu unggah ulang `artifacts/`. Pooling saat inference (mean pooling bawaan sentence-transformers) harus sama dengan pooling saat training SimCSE Anda.
+**Terminal 1 — Server Backend FastAPI:**
+```bash
+cd backend
+python -m uvicorn app.main:app --reload
+```
 
-## 3. Deploy backend ke Hugging Face Spaces
+**Terminal 2 — Antarmuka Frontend React:**
+```bash
+cd frontend
+npm install
+npm run dev
+```
+Akses aplikasi melalui browser pada alamat `http://localhost:5173`.
 
-1. Buat Space baru, SDK **Docker**, hardware CPU basic (gratis).
-2. Push isi folder `backend/` ke repo Space (`README.md` di dalamnya sudah berisi metadata `app_port: 7860`).
-3. Di *Settings → Variables and secrets*, isi semua variabel dari `.env.example` (`DATABASE_URL`, `JWT_SECRET`, `HF_TOKEN`, `GOOGLE_CLIENT_ID`, `FRONTEND_ORIGINS=https://app-anda.vercel.app`, dst.).
-4. URL backend: `https://USERNAME-NAMASPACE.hf.space`. Cek `/api/health`.
+### 4. Pengujian Komparatif Antar-Skenario Pertahanan
+Untuk mereproduksi pengujian pada tiga konfigurasi pertahanan, ubah nilai `DEFENSE_MODE` di dalam `backend/.env` lalu muat ulang server `uvicorn`:
+1. **`DEFENSE_MODE=baseline`**: Sistem RAG standar tanpa isolasi konteks maupun penyaringan masukan/keluaran.
+2. **`DEFENSE_MODE=layer1`**: Penerapan pembatas struktural XML (`<retrieved_context>...</retrieved_context>`) disertai *prompt hardening* pada instruksi sistem.
+3. **`DEFENSE_MODE=layer2`**: Kombinasi *Layer 1* dengan *input regex sanitizer* (memblokir pola injeksi sebelum dikirim ke LLM) serta *output guardrail* (mencegah eksfiltrasi token `CANARY-`).
 
-Catatan Space gratis: tertidur setelah tidak aktif dan butuh beberapa menit untuk bangun lagi (memuat model). Neon juga punya cold start singkat.
-
-## 4. Deploy frontend ke Vercel
-
-Import folder `frontend/`, set env `VITE_API_URL` (URL Space) dan `VITE_GOOGLE_CLIENT_ID`. `vercel.json` sudah menangani routing SPA.
-
-## 5. Google OAuth
-
-1. Google Cloud Console → APIs & Services → Credentials → *OAuth client ID* tipe **Web application**.
-2. *Authorized JavaScript origins*: `http://localhost:5173` dan domain Vercel Anda.
-3. Isi Client ID yang sama di `GOOGLE_CLIENT_ID` (backend) dan `VITE_GOOGLE_CLIENT_ID` (frontend). Jika dikosongkan, tombol Google otomatis disembunyikan.
-
-Alur: browser mendapat ID token dari Google → `POST /api/auth/google` → backend memverifikasi token → mengeluarkan JWT aplikasi. Akun Google dengan email yang sama dengan akun manual otomatis tertaut.
-
-## 6. Memasang LLM gratis
-
-Cara tercepat, tanpa ubah kode: `LLM_PROVIDER=openai_compat` + `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (Groq, OpenRouter, Gemini endpoint OpenAI-compat, Ollama, dll). Untuk provider non-standar, buat subclass `LLMClient` di `app/services/llm.py` (dua method: `rewrite` dan `answer`) dan daftarkan di `build_llm()`.
-
-## 7. Rewrite pertanyaan sambungan
-
-`REWRITE_MODE=heuristic` (default): rewrite dijalankan hanya jika ada riwayat **dan** pertanyaan ≤ 3 kata, diawali kata sambung (kalau, lalu, terus, dst.), atau memuat rujukan (itu, tersebut, tadi, dst.). Aturannya ada di `needs_rewrite()` pada `app/services/rag.py`. Mode lain: `always`, `never` (berguna saat evaluasi retriever murni). Pertanyaan hasil rewrite tercatat di log admin.
-
-## Privasi & keamanan
-
-- `query_logs.user_id` hanya dipakai untuk hitungan; skema `LogOut` tidak memuatnya, jadi dasbor admin anonim.
-- JWT disimpan di `localStorage` (frontend dan backend beda domain). Rentan jika ada XSS; React sudah meng-escape output dan jawaban dirender sebagai teks biasa.
-- Admin diperiksa dari kolom `role` di database pada setiap request.
+Setiap interaksi yang dikirim melalui antarmuka web akan otomatis dicatat beserta latensi dan daftar ID *chunk* yang terambil ke dalam file `backend/eval_sandbox/web_eval_log.csv`.

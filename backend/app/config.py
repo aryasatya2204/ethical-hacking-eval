@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     # Query rewrite
     rewrite_mode: str = "heuristic"  # heuristic | always | never
 
+    # Evaluasi Keamanan Sandbox
+    eval_sandbox_mode: bool = False
+    defense_mode: str = "baseline"  # baseline | layer1 | layer2
+    eval_log_path: str = "eval_sandbox/web_eval_log.csv"
+
     @property
     def sqlalchemy_url(self) -> str:
         url = self.database_url

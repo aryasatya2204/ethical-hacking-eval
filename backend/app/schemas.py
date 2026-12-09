@@ -39,6 +39,7 @@ class ChatIn(BaseModel):
 class ChatOut(BaseModel):
     conversation_id: int
     answer: str
+    eval_telemetry: dict | None = None
 
 
 class ConversationOut(BaseModel):
